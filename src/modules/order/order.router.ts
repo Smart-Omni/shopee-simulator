@@ -647,8 +647,8 @@ export async function createSingleOrderRecord(body: any): Promise<{ success: boo
       const voucher = await prisma.voucher.findFirst({
         where: {
           shopId,
-          voucherCode: codeStr,
-          status: { not: PromotionStatus.DELETED },
+          voucherCode: { equals: codeStr, mode: "insensitive" },
+          status: { notIn: [PromotionStatus.DELETED, PromotionStatus.EXPIRED] },
           startTime: { lte: now },
           endTime: { gte: now }
         },
