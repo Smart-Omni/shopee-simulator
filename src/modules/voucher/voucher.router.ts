@@ -520,8 +520,8 @@ voucherRouter.post("/api/v2/simulator/voucher/validate", async (req: Request, re
 
     const now = new Date();
     const whereClause: any = {
-      voucherCode: voucher_code.trim(),
-      status: { not: PromotionStatus.DELETED },
+      voucherCode: { equals: String(voucher_code).trim(), mode: "insensitive" },
+      status: { notIn: [PromotionStatus.DELETED, PromotionStatus.EXPIRED] },
       startTime: { lte: now },
       endTime: { gte: now }
     };
@@ -539,6 +539,11 @@ voucherRouter.post("/api/v2/simulator/voucher/validate", async (req: Request, re
       return;
     }
 
+    if (voucher.currentUsage >= voucher.usageQuantity) {
+      res.json(createShopeeErrorResponse("error_business", "Voucher has reached its usage limit"));
+      return;
+    }
+
     const minBasket = Number(voucher.minBasketPrice);
     const basket = Number(basket_amount);
     if (basket < minBasket) {
@@ -547,11 +552,13 @@ voucherRouter.post("/api/v2/simulator/voucher/validate", async (req: Request, re
     }
 
     let discountAmount = 0;
-    if (voucher.rewardType === 1 || voucher.discountAmount) {
+    const maxPriceNum = voucher.maxPrice !== null ? Number(voucher.maxPrice) : 0;
+    if (voucher.rewardType === 1 || (voucher.rewardType !== 2 && voucher.discountAmount)) {
       discountAmount = Math.min(Number(voucher.discountAmount || 0), basket);
     } else if (voucher.percentage) {
       const computed = (basket * Number(voucher.percentage)) / 100;
-      discountAmount = voucher.maxPrice ? Math.min(computed, Number(voucher.maxPrice)) : computed;
+      discountAmount = maxPriceNum > 0 ? Math.min(computed, maxPriceNum) : computed;
+      discountAmount = Math.min(discountAmount, basket);
     }
 
     res.json(createShopeeSuccessResponse({
@@ -560,6 +567,13 @@ voucherRouter.post("/api/v2/simulator/voucher/validate", async (req: Request, re
       voucher_code: voucher.voucherCode,
       voucher_name: voucher.voucherName,
       voucher_type: voucher.voucherType,
+      reward_type: voucher.rewardType,
+      percentage: voucher.percentage || 0,
+      max_price: maxPriceNum > 0 ? maxPriceNum : null,
+      usage_quantity: voucher.usageQuantity,
+      current_usage: voucher.currentUsage,
+      start_time: Math.floor(voucher.startTime.getTime() / 1000),
+      end_time: Math.floor(voucher.endTime.getTime() / 1000),
       discount_amount: Math.round(discountAmount),
       shop_id: Number(voucher.shopId),
       shop_name: voucher.shop.shopName,
