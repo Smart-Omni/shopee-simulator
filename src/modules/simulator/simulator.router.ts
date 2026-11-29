@@ -781,7 +781,7 @@ simulatorRouter.get("/api/v2/simulator/shop/detail", async (req: Request, res: R
           endTime: { gte: now }
         },
         orderBy: { createdAt: "desc" },
-        take: 6
+        take: 30
       }),
       prisma.discount.findMany({
         where: {
@@ -794,7 +794,15 @@ simulatorRouter.get("/api/v2/simulator/shop/detail", async (req: Request, res: R
       })
     ]);
 
-    const vouchers = activeVouchers.map((v) => ({
+    // Exclude hidden/private vouchers (displayChannelList === []) and exhausted vouchers from public shop display
+    const publicVouchers = activeVouchers
+      .filter((v) => {
+        const channels = Array.isArray(v.displayChannelList) ? v.displayChannelList : [1];
+        return channels.length > 0 && v.currentUsage < v.usageQuantity;
+      })
+      .slice(0, 6);
+
+    const vouchers = publicVouchers.map((v) => ({
       voucher_id: Number(v.voucherId),
       code: v.voucherCode,
       name: v.voucherName,
