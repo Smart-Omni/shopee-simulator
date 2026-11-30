@@ -770,7 +770,11 @@ export async function createSingleOrderRecord(body: any): Promise<{ success: boo
         commissionFee: Math.round(itemsSubtotal * 0.02),
         serviceFee: shopeeShippingRebate > 0 ? Math.round(itemsSubtotal * 0.015) : 0,
         sellerTransactionFee: Math.round(finalTotalAmount * 0.025),
-        escrowAmount: Math.max(0, itemsSubtotal - voucherDiscount + buyerPaidShippingFee - actualShippingFee + shopeeShippingRebate - Math.round(itemsSubtotal * 0.02) - (shopeeShippingRebate > 0 ? Math.round(itemsSubtotal * 0.015) : 0) - Math.round(finalTotalAmount * 0.025)),
+        escrowAmount: (() => {
+          const merch = Math.max(0, itemsSubtotal - voucherDiscount);
+          const tax = Math.round(merch * 0.01) + Math.round(merch * 0.005);
+          return Math.max(0, merch + buyerPaidShippingFee - actualShippingFee + shopeeShippingRebate - Math.round(itemsSubtotal * 0.02) - (shopeeShippingRebate > 0 ? Math.round(itemsSubtotal * 0.015) : 0) - Math.round(finalTotalAmount * 0.025) - tax);
+        })(),
         escrowReleaseTime: (order_status as OrderStatus) === OrderStatus.COMPLETED ? new Date() : null,
         completedAt: (order_status as OrderStatus) === OrderStatus.COMPLETED ? new Date() : null,
         currency: "VND",
