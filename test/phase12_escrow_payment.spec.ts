@@ -205,9 +205,13 @@ async function runPhase12Tests() {
     assert(income.cost_of_goods_sold > 0, "cost_of_goods_sold matches items subtotal");
     assert(income.commission_fee === Math.round(income.cost_of_goods_sold * 0.02), "commission_fee matches 2% formula");
     assert(income.seller_transaction_fee === Math.round(income.buyer_total_amount * 0.025), "seller_transaction_fee matches 2.5% formula");
+    const retainedMerchandise = Math.max(0, income.cost_of_goods_sold - income.voucher_from_seller - (income.seller_return_refund || 0));
+    assert(income.withholding_vat_tax === Math.round(retainedMerchandise * 0.01), "withholding_vat_tax matches 1% formula");
+    assert(income.withholding_pit_tax === Math.round(retainedMerchandise * 0.005), "withholding_pit_tax matches 0.5% formula");
+    assert(income.escrow_tax === income.withholding_vat_tax + income.withholding_pit_tax, "escrow_tax matches VAT + PIT");
     
     // Mathematical equality assertion
-    const expectedEscrow = income.cost_of_goods_sold - income.voucher_from_seller + income.buyer_paid_shipping_fee - income.actual_shipping_fee + income.shopee_shipping_rebate - income.commission_fee - income.service_fee - income.seller_transaction_fee;
+    const expectedEscrow = income.cost_of_goods_sold - income.voucher_from_seller + income.buyer_paid_shipping_fee - income.actual_shipping_fee + income.shopee_shipping_rebate - income.commission_fee - income.service_fee - income.seller_transaction_fee - income.escrow_tax;
     assert(income.escrow_amount === Math.max(0, expectedEscrow), "escrow_amount strictly equals mathematical accounting formula");
     assert(Array.isArray(income.items) && income.items.length > 0, "income.items array contains itemized line breakdowns");
     assert(income.items[0].item_id === Number(testProduct.itemId), "Line item item_id matches");
