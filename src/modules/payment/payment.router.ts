@@ -94,16 +94,23 @@ export function buildOrderIncomeBreakdown(order: any) {
     }
   }
 
+  const retainedMerchandise = Math.max(0, itemsSubtotal - voucherSeller - totalReturnRefund);
+  const withholdingVatTax = Math.round(retainedMerchandise * 0.01);
+  const withholdingPitTax = Math.round(retainedMerchandise * 0.005);
+  const escrowTax = withholdingVatTax + withholdingPitTax;
+
   const calculatedEscrow = Number(
     order.escrowAmount !== null && order.escrowAmount !== undefined
       ? order.escrowAmount
-      : (
+      : Math.max(
+          0,
           itemsSubtotal - voucherSeller + buyerShipping - actualShipping + voucherShopee
           - totalReturnRefund
           - totalReverseShippingFee
           - commissionFee
           - serviceFee
           - transactionFee
+          - escrowTax
         )
   );
 
@@ -153,7 +160,10 @@ export function buildOrderIncomeBreakdown(order: any) {
       seller_transaction_fee: transactionFee,
       seller_lost_compensation: 0,
       seller_coin_cash_back: 0,
-      escrow_tax: 0,
+      escrow_tax: escrowTax,
+      withholding_tax: escrowTax,
+      withholding_vat_tax: withholdingVatTax,
+      withholding_pit_tax: withholdingPitTax,
       estimated_shipping_fee: actualShipping,
       final_shipping_fee: buyerShipping - actualShipping,
       actual_shipping_fee: actualShipping,
