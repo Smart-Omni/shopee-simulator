@@ -8,10 +8,13 @@ async function main() {
   console.log("Seeding database with comprehensive Shopee Mock multi-shop and product data...");
 
   // 1. Seed Partner
+  const defaultWebhookUrl =
+    process.env.SHOPEE_WEBHOOK_URL?.trim() || "http://localhost:8080/api/v2/simulator/webhook/sink";
+
   const partner = await prisma.partner.upsert({
     where: { partnerId: BigInt(1001141) },
     update: {
-      webhookUrl: "http://localhost:8080/api/v2/simulator/webhook/sink"
+      webhookUrl: defaultWebhookUrl
     },
     create: {
       partnerId: BigInt(1001141),
@@ -19,7 +22,7 @@ async function main() {
       appName: "SmartOmni Channel Integration",
       testRedirectUrl: "http://localhost:3000/auth/callback",
       liveRedirectUrl: "https://smartomni.com/auth/shopee/callback",
-      webhookUrl: "http://localhost:8080/api/v2/simulator/webhook/sink"
+      webhookUrl: defaultWebhookUrl
     }
   });
   console.log(`✓ Ensured Partner ID: ${partner.partnerId}`);
