@@ -225,7 +225,8 @@ simulatorRouter.get("/api/v2/simulator/products", async (req: Request, res: Resp
   if (searchQuery) {
     whereClause.OR = [
       { itemName: { contains: searchQuery, mode: "insensitive" } },
-      { description: { contains: searchQuery, mode: "insensitive" } }
+      { description: { contains: searchQuery, mode: "insensitive" } },
+      { shop: { shopName: { contains: searchQuery, mode: "insensitive" } } }
     ];
   }
 
