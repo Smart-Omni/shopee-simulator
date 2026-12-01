@@ -21,6 +21,7 @@ import { returnsRouter } from "./modules/returns/returns.router";
 import { buyerRouter } from "./modules/simulator/buyer.router";
 import { accountHealthRouter } from "./modules/accountHealth/accountHealth.router";
 import { createShopeeErrorResponse } from "./common/utils/envelope";
+import { prisma } from "./common/prisma";
 import path from "path";
 
 dotenv.config();
@@ -85,8 +86,21 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
 
 // Start server if executed directly (not when imported in tests)
 if (require.main === module) {
-  app.listen(port, () => {
+  app.listen(port, async () => {
     console.log(`[Shopee Simulator] Server running on http://localhost:${port}`);
     console.log(`[Shopee Simulator] Swagger documentation available at http://localhost:${port}/docs`);
+
+    const envWebhookUrl = process.env.SHOPEE_WEBHOOK_URL?.trim();
+    if (envWebhookUrl) {
+      try {
+        await prisma.partner.updateMany({
+          where: { partnerId: BigInt(process.env.SHOPEE_PARTNER_ID || 1001141) },
+          data: { webhookUrl: envWebhookUrl },
+        });
+        console.log(`[Shopee Simulator] Synced partner webhook URL from SHOPEE_WEBHOOK_URL: ${envWebhookUrl}`);
+      } catch (err) {
+        console.warn("[Shopee Simulator] Could not sync SHOPEE_WEBHOOK_URL on startup:", err);
+      }
+    }
   });
 }
