@@ -71,7 +71,8 @@ export const simulatorSwaggerPaths: Record<string, any> = {
       description: "Retrieves products for a shop. Passing view_mode=buyer hides unlisted items.",
       parameters: [
         { name: "shop_id", in: "query", schema: { type: "integer" } },
-        { name: "view_mode", in: "query", schema: { type: "string", enum: ["buyer", "seller"] } }
+        { name: "view_mode", in: "query", schema: { type: "string", enum: ["buyer", "seller"] } },
+        { name: "q", in: "query", description: "Search by product name, description, or shop name (case-insensitive)", schema: { type: "string" } }
       ],
       responses: { "200": { description: "Catalog product list" } }
     }
