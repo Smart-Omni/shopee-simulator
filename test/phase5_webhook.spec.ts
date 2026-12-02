@@ -78,6 +78,19 @@ async function sleep(ms: number) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+async function waitForWebhook(
+  predicate: (w: (typeof receivedWebhooks)[number]) => boolean,
+  timeoutMs = 3000
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = receivedWebhooks.find(predicate);
+    if (found) return found;
+    await sleep(25);
+  }
+  return receivedWebhooks.find(predicate);
+}
+
 async function runPhase5Tests() {
   console.log("=======================================================");
   console.log("   SHOPEE SIMULATOR: PHASE 5 WEBHOOK & FAULT SUITE     ");
@@ -261,9 +274,8 @@ async function runPhase5Tests() {
     });
 
     assert(checkoutRes.status === 200, "Simulator order creation returns HTTP 200");
-    await sleep(200);
 
-    const orderCreatedPush = receivedWebhooks.find(w => w.json.code === 3 && w.json.data?.ordersn === testOrderSn);
+    const orderCreatedPush = await waitForWebhook(w => w.json.code === 3 && w.json.data?.ordersn === testOrderSn);
     assert(orderCreatedPush !== undefined, "Order creation automatically dispatched Code 3 push");
     assert(orderCreatedPush?.json.data?.status === "READY_TO_SHIP", "Dispatched status is READY_TO_SHIP");
 
@@ -279,13 +291,12 @@ async function runPhase5Tests() {
     });
 
     assert(shipRes.status === 200, "ship_order returns HTTP 200");
-    await sleep(250);
 
-    const shipStatusPush = receivedWebhooks.find(w => w.json.code === 3 && w.json.data?.ordersn === testOrderSn);
+    const shipStatusPush = await waitForWebhook(w => w.json.code === 3 && w.json.data?.ordersn === testOrderSn);
     assert(shipStatusPush !== undefined, "ship_order dispatched Code 3 push");
     assert(shipStatusPush?.json.data?.status === "PROCESSED", "Status in push is PROCESSED");
 
-    const trackingPush = receivedWebhooks.find(w => w.json.code === 4 && w.json.data?.ordersn === testOrderSn);
+    const trackingPush = await waitForWebhook(w => w.json.code === 4 && w.json.data?.ordersn === testOrderSn);
     assert(trackingPush !== undefined, "ship_order dispatched Code 4 push (tracking number)");
     assert(typeof trackingPush?.json.data?.tracking_no === "string", "Tracking number in push is string");
     assert(trackingPush?.json.data?.tracking_no.startsWith("SPXVN"), "Tracking number follows SPXVN format");
@@ -301,9 +312,8 @@ async function runPhase5Tests() {
     });
 
     assert(docRes.status === 200, "create_shipping_document returns HTTP 200");
-    await sleep(200);
 
-    const docPush = receivedWebhooks.find(w => w.json.code === 15 && w.json.data?.ordersn === testOrderSn);
+    const docPush = await waitForWebhook(w => w.json.code === 15 && w.json.data?.ordersn === testOrderSn);
     assert(docPush !== undefined, "create_shipping_document dispatched Code 15 push");
     assert(docPush?.json.data?.status === "READY", "Document status in push is READY");
 
@@ -329,9 +339,8 @@ async function runPhase5Tests() {
       });
 
       assert(stockRes.status === 200, "update_stock returns HTTP 200");
-      await sleep(200);
 
-      const stockPush = receivedWebhooks.find(w => w.json.code === 8 && w.json.data?.model_id === Number(anyModel.modelId));
+      const stockPush = await waitForWebhook(w => w.json.code === 8 && w.json.data?.model_id === Number(anyModel.modelId));
       assert(stockPush !== undefined, "update_stock dispatched Code 8 push (reserved_stock_change_push)");
       assert(stockPush?.json.data?.stock === 88, "Dispatched stock quantity is 88");
     }
@@ -343,7 +352,7 @@ async function runPhase5Tests() {
       method: "POST",
       body: { shop_id: SHOP_ID, order_sn: cancelOrderSn, order_status: "READY_TO_SHIP" }
     });
-    await sleep(100);
+    await waitForWebhook(w => w.json.code === 3 && w.json.data?.ordersn === cancelOrderSn);
     receivedWebhooks = [];
 
     const cancelUrl = makeSignedUrl("/api/v2/order/cancel_order");
@@ -357,9 +366,8 @@ async function runPhase5Tests() {
     });
 
     assert(cancelRes.status === 200, "cancel_order returns HTTP 200");
-    await sleep(200);
 
-    const cancelPush = receivedWebhooks.find(w => w.json.code === 3 && w.json.data?.ordersn === cancelOrderSn);
+    const cancelPush = await waitForWebhook(w => w.json.code === 3 && w.json.data?.ordersn === cancelOrderSn && w.json.data?.status === "CANCELLED");
     assert(cancelPush !== undefined, "cancel_order dispatched Code 3 push");
     assert(cancelPush?.json.data?.status === "CANCELLED", "Status in push is CANCELLED");
     console.log();
