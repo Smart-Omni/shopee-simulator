@@ -2292,9 +2292,13 @@ simulatorRouter.post("/api/v2/simulator/order/carrier_pickup", async (req: Reque
   });
 
   for (const pkg of order.packages) {
+    const trackingNumber = pkg.trackingNumber || `SPXVN${Math.floor(100000000 + Math.random() * 900000000)}`;
     await prisma.orderPackage.update({
       where: { packageNumber: pkg.packageNumber },
-      data: { logisticsStatus: "LOGISTICS_PICKUP_DONE" }
+      data: {
+        trackingNumber,
+        logisticsStatus: "LOGISTICS_PICKUP_DONE"
+      }
     });
   }
 
@@ -2351,9 +2355,13 @@ simulatorRouter.post("/api/v2/simulator/order/deliver", async (req: Request, res
   });
 
   for (const pkg of order.packages) {
+    const trackingNumber = pkg.trackingNumber || `SPXVN${Math.floor(100000000 + Math.random() * 900000000)}`;
     await prisma.orderPackage.update({
       where: { packageNumber: pkg.packageNumber },
-      data: { logisticsStatus: "LOGISTICS_DELIVERED" }
+      data: {
+        trackingNumber,
+        logisticsStatus: "LOGISTICS_DELIVERED"
+      }
     });
   }
 
