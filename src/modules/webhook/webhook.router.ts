@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import { prisma } from "../../common/prisma";
 import { createShopeeSuccessResponse, createShopeeErrorResponse } from "../../common/utils/envelope";
+import { resetRateLimitTracker } from "../../common/middleware/auth-guard";
 import { WebhookService } from "./webhook.service";
 
 export const webhookRouter = Router();
@@ -144,26 +145,33 @@ webhookRouter.post("/api/v2/simulator/config", async (req: Request, res: Respons
     strictTimestamp
   } = req.body || {};
 
+  const parsedRateLimit = rateLimitPerMin !== undefined ? Math.max(0, Math.floor(Number(rateLimitPerMin) || 0)) : undefined;
+  const parsedDelay = artificialDelayMs !== undefined ? Math.max(0, Math.floor(Number(artificialDelayMs) || 0)) : undefined;
+
   const updated = await prisma.simulatorConfig.upsert({
     where: { id: 1 },
     update: {
       ...(rateLimitEnabled !== undefined && { rateLimitEnabled: Boolean(rateLimitEnabled) }),
-      ...(rateLimitPerMin !== undefined && { rateLimitPerMin: Number(rateLimitPerMin) }),
+      ...(parsedRateLimit !== undefined && { rateLimitPerMin: parsedRateLimit }),
       ...(forceExpiredToken !== undefined && { forceExpiredToken: Boolean(forceExpiredToken) }),
       ...(forceInvalidSign !== undefined && { forceInvalidSign: Boolean(forceInvalidSign) }),
-      ...(artificialDelayMs !== undefined && { artificialDelayMs: Number(artificialDelayMs) }),
+      ...(parsedDelay !== undefined && { artificialDelayMs: parsedDelay }),
       ...(strictTimestamp !== undefined && { strictTimestamp: Boolean(strictTimestamp) })
     },
     create: {
       id: 1,
       rateLimitEnabled: Boolean(rateLimitEnabled),
-      rateLimitPerMin: rateLimitPerMin !== undefined ? Number(rateLimitPerMin) : 100,
+      rateLimitPerMin: parsedRateLimit !== undefined ? parsedRateLimit : 100,
       forceExpiredToken: Boolean(forceExpiredToken),
       forceInvalidSign: Boolean(forceInvalidSign),
-      artificialDelayMs: artificialDelayMs !== undefined ? Number(artificialDelayMs) : 0,
+      artificialDelayMs: parsedDelay !== undefined ? parsedDelay : 0,
       strictTimestamp: strictTimestamp !== undefined ? Boolean(strictTimestamp) : true
     }
   });
+
+  if (rateLimitEnabled !== undefined || parsedRateLimit !== undefined) {
+    resetRateLimitTracker();
+  }
 
   res.json(createShopeeSuccessResponse(updated));
 });
