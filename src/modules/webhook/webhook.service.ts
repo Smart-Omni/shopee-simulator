@@ -112,72 +112,103 @@ export class WebhookService {
   }
 
   /**
-   * Retries all pending or failed webhook deliveries that have not exceeded max attempts.
+   * Retries a bounded batch of failed webhook deliveries that have not exceeded max attempts.
+   * Uses bounded concurrency to prevent HTTP request timeouts when many historical failures exist.
    */
-  static async retryPendingWebhooks(): Promise<number> {
+  static async retryPendingWebhooks(options: { limit?: number; useCurrentUrl?: boolean } = {}): Promise<{
+    retriedCount: number;
+    successCount: number;
+    remainingFailedCount: number;
+  }> {
+    const limit = Math.min(50, Math.max(1, Math.floor(options.limit ?? 20)));
+    const useCurrentUrl = Boolean(options.useCurrentUrl);
+
     const pendingLogs = await prisma.webhookLog.findMany({
       where: {
         status: "FAILED",
         attemptCount: { lt: 3 }
       },
+      orderBy: { createdAt: "desc" },
+      take: limit,
       include: { partner: true }
     });
 
     let successCount = 0;
+    const CONCURRENCY = 5;
 
-    for (const log of pendingLogs) {
-      const targetUrl = log.targetUrl;
-      const rawBody = JSON.stringify(log.payloadJson);
-      const signatureBase = `${targetUrl}|${rawBody}`;
-      const authHeader = calculateHmacSha256(log.partner.partnerKey, signatureBase);
-      const nextAttempt = log.attemptCount + 1;
+    for (let i = 0; i < pendingLogs.length; i += CONCURRENCY) {
+      const batch = pendingLogs.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        batch.map(async (log) => {
+          const targetUrl = (useCurrentUrl && log.partner.webhookUrl) ? log.partner.webhookUrl : log.targetUrl;
+          const rawBody = JSON.stringify(log.payloadJson);
+          const signatureBase = `${targetUrl}|${rawBody}`;
+          const authHeader = calculateHmacSha256(log.partner.partnerKey, signatureBase);
+          const nextAttempt = log.attemptCount + 1;
 
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
+          try {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 5000);
 
-        const res = await fetch(targetUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": authHeader,
-            "User-Agent": "Shopee-Push-Dispatcher/2.0"
-          },
-          body: rawBody,
-          signal: controller.signal
-        });
+            const res = await fetch(targetUrl, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Authorization": authHeader,
+                "User-Agent": "Shopee-Push-Dispatcher/2.0"
+              },
+              body: rawBody,
+              signal: controller.signal
+            });
 
-        clearTimeout(timeoutId);
-        const resText = await res.text();
-        const isSuccess = res.status >= 200 && res.status < 300;
+            clearTimeout(timeoutId);
+            const resText = await res.text();
+            const isSuccess = res.status >= 200 && res.status < 300;
 
-        await prisma.webhookLog.update({
-          where: { id: log.id },
-          data: {
-            attemptCount: nextAttempt,
-            responseStatus: res.status,
-            responseBody: resText.slice(0, 2000),
-            status: isSuccess ? "SUCCESS" : "FAILED",
-            nextRetryAt: isSuccess ? null : calculateNextRetry(nextAttempt)
+            await prisma.webhookLog.update({
+              where: { id: log.id },
+              data: {
+                targetUrl,
+                authHeader,
+                attemptCount: nextAttempt,
+                responseStatus: res.status,
+                responseBody: resText.slice(0, 2000),
+                status: isSuccess ? "SUCCESS" : "FAILED",
+                nextRetryAt: isSuccess ? null : calculateNextRetry(nextAttempt)
+              }
+            });
+
+            if (isSuccess) successCount++;
+          } catch (err: any) {
+            await prisma.webhookLog.update({
+              where: { id: log.id },
+              data: {
+                targetUrl,
+                authHeader,
+                attemptCount: nextAttempt,
+                responseStatus: 500,
+                responseBody: err.message,
+                status: "FAILED",
+                nextRetryAt: calculateNextRetry(nextAttempt)
+              }
+            });
           }
-        });
-
-        if (isSuccess) successCount++;
-      } catch (err: any) {
-        await prisma.webhookLog.update({
-          where: { id: log.id },
-          data: {
-            attemptCount: nextAttempt,
-            responseStatus: 500,
-            responseBody: err.message,
-            status: "FAILED",
-            nextRetryAt: calculateNextRetry(nextAttempt)
-          }
-        });
-      }
+        })
+      );
     }
 
-    return successCount;
+    const remainingFailedCount = await prisma.webhookLog.count({
+      where: {
+        status: "FAILED",
+        attemptCount: { lt: 3 }
+      }
+    });
+
+    return {
+      retriedCount: pendingLogs.length,
+      successCount,
+      remainingFailedCount
+    };
   }
 
   /**

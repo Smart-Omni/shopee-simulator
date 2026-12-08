@@ -3,6 +3,36 @@ import { prisma } from "../prisma";
 import { verifyShopeeSignature } from "../utils/crypto";
 import { createShopeeErrorResponse } from "../utils/envelope";
 
+// In-memory 60-second sliding-window request tracker keyed by partner_id
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const rateLimitBuckets = new Map<string, number[]>();
+
+export function resetRateLimitTracker(): void {
+  rateLimitBuckets.clear();
+}
+
+function checkRateLimit(partnerKey: string, limitPerMin: number): { allowed: boolean; retryAfterSec: number } {
+  if (limitPerMin <= 0) {
+    return { allowed: false, retryAfterSec: 60 };
+  }
+
+  const now = Date.now();
+  const windowStart = now - RATE_LIMIT_WINDOW_MS;
+  const existing = rateLimitBuckets.get(partnerKey) || [];
+  const recent = existing.filter((ts) => ts > windowStart);
+
+  if (recent.length >= limitPerMin) {
+    rateLimitBuckets.set(partnerKey, recent);
+    const oldestInWindow = recent[0];
+    const retryAfterSec = Math.max(1, Math.ceil((oldestInWindow + RATE_LIMIT_WINDOW_MS - now) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+
+  recent.push(now);
+  rateLimitBuckets.set(partnerKey, recent);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
 export async function shopeeAuthGuard(req: Request, res: Response, next: NextFunction): Promise<void> {
   const query = req.query as Record<string, string | undefined>;
   const apiPath = req.path; // e.g. /api/v2/auth/token/get
@@ -41,8 +71,13 @@ export async function shopeeAuthGuard(req: Request, res: Response, next: NextFun
   }
 
   if (config?.rateLimitEnabled) {
-    res.status(429).json(createShopeeErrorResponse("error_rate_limit", "Too many requests. You have reached the rate limit."));
-    return;
+    const limitPerMin = Number.isFinite(config.rateLimitPerMin) ? config.rateLimitPerMin : 100;
+    const { allowed, retryAfterSec } = checkRateLimit(partnerIdStr, limitPerMin);
+    if (!allowed) {
+      res.setHeader("Retry-After", String(retryAfterSec));
+      res.status(429).json(createShopeeErrorResponse("error_rate_limit", "Too many requests. You have reached the rate limit."));
+      return;
+    }
   }
 
   // 3. Check timestamp drift (5 minutes = 300 seconds)
