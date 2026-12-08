@@ -5053,6 +5053,26 @@ simulatorRouter.post("/api/v2/simulator/admin/returns/arbitrate_dispute", async 
       newValue: newStatus
     });
 
+    if (ruling === "SELLER_WIN") {
+      const nowSec = Math.floor(Date.now() / 1000);
+      await WebhookService.dispatch({
+        partnerId: r.shop.partnerId,
+        pushCode: 3,
+        shopId: r.shopId,
+        ordersn: r.orderSn,
+        payload: {
+          shop_id: Number(r.shopId),
+          code: 3,
+          timestamp: nowSec,
+          data: {
+            ordersn: r.orderSn,
+            status: OrderStatus.COMPLETED,
+            update_time: nowSec
+          }
+        }
+      });
+    }
+
     res.json(createShopeeSuccessResponse({
       return_sn: updated.returnSn,
       status: updated.status,
