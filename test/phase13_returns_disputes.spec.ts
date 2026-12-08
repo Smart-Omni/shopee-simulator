@@ -904,6 +904,36 @@ async function runPhase13Tests() {
 
     const retSn11 = concSuccess[0].response.return_sn;
 
+    // SmartOmni flow: dispute with image + immediate upload_proof with same image URL should not duplicate ReturnProof
+    const sharedProofUrl = "https://cf.shopee.vn/file/smartomni_dedup_proof.jpg";
+    const dispute11 = await request(makeSignedUrl("/api/v2/returns/dispute"), {
+      method: "POST",
+      body: {
+        return_sn: retSn11,
+        dispute_reason_id: 47,
+        dispute_text_reason: "SmartOmni seller dispute",
+        email: "seller@smartomni.vn",
+        image: [sharedProofUrl]
+      }
+    });
+    assert(dispute11.status === 200 && dispute11.json?.error === "", "Layer A dispute with image succeeded");
+
+    const uploadDup11 = await request(makeSignedUrl("/api/v2/returns/upload_proof"), {
+      method: "POST",
+      body: {
+        return_sn: retSn11,
+        image_url_list: [sharedProofUrl],
+        photo: [{ url: sharedProofUrl, thumbnail: sharedProofUrl }],
+        description: "SmartOmni seller dispute"
+      }
+    });
+    assert(uploadDup11.status === 200 && uploadDup11.json?.error === "", "Layer A upload_proof with same URL succeeded idempotently");
+
+    const sellerProofCount11 = await prisma.returnProof.count({
+      where: { returnSn: retSn11, uploaderType: "SELLER", imageUrl: sharedProofUrl }
+    });
+    assert(sellerProofCount11 === 1, "Duplicate seller proof URL deduplicated to strictly 1 ReturnProof row");
+
     // Arbitrate SELLER_WIN and verify both Push Code 29 (CLOSED) and Push Code 3 (COMPLETED) are dispatched
     const sellerWin11 = await request("/api/v2/simulator/admin/returns/arbitrate_dispute", {
       method: "POST",
