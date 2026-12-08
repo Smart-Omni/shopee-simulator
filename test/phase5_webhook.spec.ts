@@ -205,6 +205,11 @@ async function runPhase5Tests() {
 
     const partnerInDb = await prisma.partner.findUnique({ where: { partnerId: BigInt(PARTNER_ID) } });
     assert(partnerInDb?.webhookUrl === webhookUrl, "Webhook URL correctly persisted in Partner database record");
+
+    const getUrlRes = await request(`/api/v2/public/get_webhook_url?partner_id=${PARTNER_ID}`);
+    assert(getUrlRes.status === 200, "get_webhook_url returns HTTP 200");
+    assert(getUrlRes.json.error === "", "get_webhook_url returns empty error code");
+    assert(getUrlRes.json.response.webhook_url === webhookUrl, "get_webhook_url returns persisted webhook URL");
     console.log();
 
     // =========================================================================
@@ -409,6 +414,8 @@ async function runPhase5Tests() {
     const retryRes = await request("/api/v2/webhook/retry", { method: "POST" });
     assert(retryRes.status === 200, "POST /api/v2/webhook/retry returns HTTP 200");
     assert(retryRes.json.response.retried_success_count >= 1, "At least 1 failed webhook retried successfully");
+    assert(retryRes.json.response.retried_count >= 1, "Reports retried_count");
+    assert(typeof retryRes.json.response.remaining_failed_count === "number", "Reports remaining_failed_count");
 
     const retriedLog = await prisma.webhookLog.findUnique({
       where: { id: failedLog!.id }
@@ -432,6 +439,13 @@ async function runPhase5Tests() {
     assert(firstLog.push_code === 3, "Filtered log has push_code === 3");
     assert(firstLog.status === "SUCCESS", "Filtered log has status === 'SUCCESS'");
     assert(typeof firstLog.auth_header === "string", "Log includes HMAC auth_header");
+    assert(typeof firstLog.response_body === "string", "Log includes response_body");
+
+    // Verify pagination returns true DB total even when limit < total
+    const pagedLogsRes = await request(`/api/v2/webhook/logs?limit=2&offset=0`);
+    assert(pagedLogsRes.status === 200, "Paginated GET /api/v2/webhook/logs returns HTTP 200");
+    assert(pagedLogsRes.json.response.logs.length === 2, "Paginated query respects limit=2");
+    assert(pagedLogsRes.json.response.total > 2, `Paginated total (${pagedLogsRes.json.response.total}) reflects full DB count > limit`);
     console.log();
 
     // =========================================================================
@@ -444,16 +458,28 @@ async function runPhase5Tests() {
     assert(getConfigRes.status === 200, "GET /api/v2/simulator/config returns HTTP 200");
     assert(getConfigRes.json.response.rateLimitEnabled === false, "Default rateLimitEnabled is false");
 
-    // 6.2 Simulate 429 Rate Limit
+    // 6.2 Simulate 429 Rate Limit with sliding-window threshold (rateLimitPerMin = 2)
     await request("/api/v2/simulator/config", {
       method: "POST",
-      body: { rateLimitEnabled: true }
+      body: { rateLimitEnabled: true, rateLimitPerMin: 2 }
     });
 
-    const testRateUrl = makeSignedUrl("/api/v2/shop/get_shop_info");
-    const rateLimitRes = await request(testRateUrl);
-    assert(rateLimitRes.status === 429, "Simulate rateLimitEnabled returns HTTP 429");
-    assert(rateLimitRes.json.error === "error_rate_limit", "Returns error_rate_limit code");
+    const rlReq1 = await request(makeSignedUrl("/api/v2/shop/get_shop_info"));
+    const rlReq2 = await request(makeSignedUrl("/api/v2/shop/get_shop_info"));
+    const rlReq3 = await request(makeSignedUrl("/api/v2/shop/get_shop_info"));
+    assert(rlReq1.status === 200 && rlReq1.json.error === "", "1st request under rateLimitPerMin=2 succeeds");
+    assert(rlReq2.status === 200 && rlReq2.json.error === "", "2nd request under rateLimitPerMin=2 succeeds");
+    assert(rlReq3.status === 429, "3rd request exceeding rateLimitPerMin=2 returns HTTP 429");
+    assert(rlReq3.json.error === "error_rate_limit", "Returns error_rate_limit code");
+    assert(rlReq3.headers.get("retry-after") !== null, "Includes Retry-After header on 429");
+
+    // 6.2b Immediate block mode (rateLimitPerMin = 0)
+    await request("/api/v2/simulator/config", {
+      method: "POST",
+      body: { rateLimitEnabled: true, rateLimitPerMin: 0 }
+    });
+    const rlImmediate = await request(makeSignedUrl("/api/v2/shop/get_shop_info"));
+    assert(rlImmediate.status === 429, "rateLimitPerMin=0 immediately returns HTTP 429 on 1st request");
 
     // 6.3 Simulate Forced Invalid Signature
     await request("/api/v2/simulator/config", {
@@ -480,6 +506,7 @@ async function runPhase5Tests() {
       method: "POST",
       body: {
         rateLimitEnabled: false,
+        rateLimitPerMin: 100,
         forceInvalidSign: false,
         forceExpiredToken: false,
         artificialDelayMs: 0
