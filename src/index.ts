@@ -93,11 +93,19 @@ if (require.main === module) {
     const envWebhookUrl = process.env.SHOPEE_WEBHOOK_URL?.trim();
     if (envWebhookUrl) {
       try {
-        await prisma.partner.updateMany({
-          where: { partnerId: BigInt(process.env.SHOPEE_PARTNER_ID || 1001141) },
+        const forceSync = process.env.SHOPEE_WEBHOOK_URL_FORCE === "true";
+        const partnerId = BigInt(process.env.SHOPEE_PARTNER_ID || 1001141);
+        const whereClause = forceSync
+          ? { partnerId }
+          : { partnerId, OR: [{ webhookUrl: null }, { webhookUrl: "" }] };
+
+        const updated = await prisma.partner.updateMany({
+          where: whereClause,
           data: { webhookUrl: envWebhookUrl },
         });
-        console.log(`[Shopee Simulator] Synced partner webhook URL from SHOPEE_WEBHOOK_URL: ${envWebhookUrl}`);
+        if (updated.count > 0) {
+          console.log(`[Shopee Simulator] Synced partner webhook URL from SHOPEE_WEBHOOK_URL: ${envWebhookUrl}`);
+        }
       } catch (err) {
         console.warn("[Shopee Simulator] Could not sync SHOPEE_WEBHOOK_URL on startup:", err);
       }
