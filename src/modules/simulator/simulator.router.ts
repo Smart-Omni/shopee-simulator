@@ -3926,8 +3926,20 @@ simulatorRouter.post("/api/v2/simulator/review/reply", async (req: Request, res:
 // 17. PHASE 13: RETURNS & DISPUTES SIMULATOR & SHOPEE ADMIN ENDPOINTS
 // ============================================================================
 
+// In-flight lock per order_sn to prevent concurrent double-submit race conditions during media upload
+const inFlightReturnOrders = new Set<string>();
+
 // 17.1 Buyer requests return/refund
 simulatorRouter.post("/api/v2/simulator/returns/buyer_request", upload.any(), async (req: Request, res: Response): Promise<void> => {
+  const orderSnLock = typeof req.body?.order_sn === "string" ? req.body.order_sn.trim() : "";
+  if (orderSnLock) {
+    if (inFlightReturnOrders.has(orderSnLock)) {
+      res.json(createShopeeErrorResponse("return.duplicate_request", "A return request for this order is already being processed"));
+      return;
+    }
+    inFlightReturnOrders.add(orderSnLock);
+  }
+
   try {
     const { order_sn, reason, text_reason, solution, refund_amount, validation_type, proof_images } = req.body;
 
@@ -4047,80 +4059,104 @@ simulatorRouter.post("/api/v2/simulator/returns/buyer_request", upload.any(), as
     }
 
     const images = Array.from(new Set(finalProofUrls.filter(Boolean)));
+    const reqItems = req.body.items;
 
-    const newReturn = await prisma.return.create({
-      data: {
-        returnSn,
-        orderSn: order_sn,
-        shopId: order.shopId,
-        buyerId: order.buyerUserId,
-        validationType: valType,
-        refundAmount: requestedRefund,
-        currency: order.currency,
-        status: initialStatus,
-        reason: normalizedReason,
-        textReason: text_reason || "",
-        solution: sol,
-        needsLogistics,
-        dueDate,
-        buyerReturnDueDate,
-        isNfrExempt,
-        proofImages: images
-      }
-    });
-
-    // Create ReturnProof records for buyer proofs
-    for (const pUrl of images) {
-      await prisma.returnProof.create({
-        data: {
-          returnSn,
-          uploaderType: "BUYER",
-          imageUrl: pUrl,
-          comment: text_reason || reason || "Buyer return proof"
+    // Atomically re-check active return & claim order transition inside a transaction
+    const txResult = await prisma.$transaction(async (tx) => {
+      const existingActive = await tx.return.findFirst({
+        where: {
+          orderSn: order_sn,
+          status: { in: ["REQUESTED", "JUDGING", "PROCESSING", "SELLER_DISPUTE", "ACCEPTED"] }
         }
       });
-    }
+      if (existingActive) {
+        return { duplicate: true as const };
+      }
 
-    // Populate ReturnItems
-    const reqItems = req.body.items;
-    if (Array.isArray(reqItems) && reqItems.length > 0) {
-      for (const it of reqItems) {
-        await prisma.returnItem.create({
+      const claimedOrder = await tx.order.updateMany({
+        where: {
+          orderSn: order.orderSn,
+          orderStatus: { in: [OrderStatus.SHIPPED, OrderStatus.COMPLETED] }
+        },
+        data: { orderStatus: OrderStatus.TO_RETURN }
+      });
+      if (claimedOrder.count === 0) {
+        return { duplicate: true as const };
+      }
+
+      const newReturn = await tx.return.create({
+        data: {
+          returnSn,
+          orderSn: order_sn,
+          shopId: order.shopId,
+          buyerId: order.buyerUserId,
+          validationType: valType,
+          refundAmount: requestedRefund,
+          currency: order.currency,
+          status: initialStatus,
+          reason: normalizedReason,
+          textReason: text_reason || "",
+          solution: sol,
+          needsLogistics,
+          dueDate,
+          buyerReturnDueDate,
+          isNfrExempt,
+          proofImages: images
+        }
+      });
+
+      // Create ReturnProof records for buyer proofs
+      for (const pUrl of images) {
+        await tx.returnProof.create({
           data: {
             returnSn,
-            itemId: BigInt(it.item_id),
-            modelId: it.model_id ? BigInt(it.model_id) : BigInt(0),
-            itemName: it.item_name || "Returned Item",
-            modelName: it.model_name || "",
-            quantity: parseInt(String(it.quantity || 1), 10),
-            itemPrice: parseFloat(String(it.item_price || requestedRefund)),
-            refundAmount: parseFloat(String(it.refund_amount || requestedRefund))
+            uploaderType: "BUYER",
+            imageUrl: pUrl,
+            comment: text_reason || reason || "Buyer return proof"
           }
         });
       }
-    } else {
-      // Default: create ReturnItems for all items in order
-      for (const it of order.items) {
-        await prisma.returnItem.create({
-          data: {
-            returnSn,
-            itemId: it.itemId,
-            modelId: it.modelId || BigInt(0),
-            itemName: it.itemName,
-            modelName: it.modelName || "",
-            quantity: it.quantityPurchased,
-            itemPrice: it.itemPrice,
-            refundAmount: it.itemPrice
-          }
-        });
-      }
-    }
 
-    // Update order status to TO_RETURN as per Shopee official lifecycle
-    await prisma.order.update({
-      where: { orderSn: order.orderSn },
-      data: { orderStatus: OrderStatus.TO_RETURN }
+      // Populate ReturnItems
+      if (Array.isArray(reqItems) && reqItems.length > 0) {
+        for (const it of reqItems) {
+          await tx.returnItem.create({
+            data: {
+              returnSn,
+              itemId: BigInt(it.item_id),
+              modelId: it.model_id ? BigInt(it.model_id) : BigInt(0),
+              itemName: it.item_name || "Returned Item",
+              modelName: it.model_name || "",
+              quantity: parseInt(String(it.quantity || 1), 10),
+              itemPrice: parseFloat(String(it.item_price || requestedRefund)),
+              refundAmount: parseFloat(String(it.refund_amount || requestedRefund))
+            }
+          });
+        }
+      } else {
+        for (const it of order.items) {
+          await tx.returnItem.create({
+            data: {
+              returnSn,
+              itemId: it.itemId,
+              modelId: it.modelId || BigInt(0),
+              itemName: it.itemName,
+              modelName: it.modelName || "",
+              quantity: it.quantityPurchased,
+              itemPrice: it.itemPrice,
+              refundAmount: it.itemPrice
+            }
+          });
+        }
+      }
+
+      return { duplicate: false as const, newReturn };
     });
+
+    if (txResult.duplicate) {
+      res.json(createShopeeErrorResponse("return.duplicate_request", "An active return request already exists or has already been accepted for this order"));
+      return;
+    }
 
     // Fire Webhook Push Code 29 (return_updates_push)
     await WebhookService.dispatchReturnUpdate({
@@ -4144,6 +4180,10 @@ simulatorRouter.post("/api/v2/simulator/returns/buyer_request", upload.any(), as
     }));
   } catch (err: any) {
     res.json(createShopeeErrorResponse("server_error", err.message || "Failed to submit return request"));
+  } finally {
+    if (orderSnLock) {
+      inFlightReturnOrders.delete(orderSnLock);
+    }
   }
 });
 
