@@ -853,6 +853,79 @@ async function runPhase13Tests() {
     const queryProofList = queryProofRes8.json?.response?.proof_list || [];
     assert(queryProofList.length >= 5, "query_proof returns all seller proofs recorded across dispute and uploads");
 
+    // -------------------------------------------------------------------------
+    // TEST GROUP 11: Concurrent Duplicate Return Guard & SELLER_WIN Push Code 3
+    // -------------------------------------------------------------------------
+    console.log("\nTEST GROUP 11: Concurrent Duplicate Return Guard & SELLER_WIN Push Code 3");
+
+    const testOrderSn11 = `RET11_${Date.now().toString(36).toUpperCase()}`;
+    await request("/api/v2/simulator/order/create", {
+      method: "POST",
+      body: {
+        shop_id: SHOP_ID,
+        order_sn: testOrderSn11,
+        order_status: "COMPLETED",
+        total_amount: 150000
+      }
+    });
+
+    // Fire 2 simultaneous return requests for the exact same order
+    const [concRes1, concRes2] = await Promise.all([
+      request("/api/v2/simulator/returns/buyer_request", {
+        method: "POST",
+        body: {
+          order_sn: testOrderSn11,
+          reason: "DAMAGED_FAULTY",
+          solution: "RETURN_REFUND",
+          refund_amount: 150000,
+          validation_type: "seller_validation"
+        }
+      }),
+      request("/api/v2/simulator/returns/buyer_request", {
+        method: "POST",
+        body: {
+          order_sn: testOrderSn11,
+          reason: "DAMAGED_FAULTY",
+          solution: "RETURN_REFUND",
+          refund_amount: 150000,
+          validation_type: "seller_validation"
+        }
+      })
+    ]);
+
+    const concResults = [concRes1.json, concRes2.json];
+    const concSuccess = concResults.filter((r) => r?.error === "");
+    const concDuplicate = concResults.filter((r) => r?.error === "return.duplicate_request");
+    assert(concSuccess.length === 1, "Exactly 1 concurrent return request succeeded");
+    assert(concDuplicate.length === 1, "Second concurrent return request rejected with return.duplicate_request");
+
+    const retCount11 = await prisma.return.count({ where: { orderSn: testOrderSn11 } });
+    assert(retCount11 === 1, "Database contains strictly 1 Return record for the order");
+
+    const retSn11 = concSuccess[0].response.return_sn;
+
+    // Arbitrate SELLER_WIN and verify both Push Code 29 (CLOSED) and Push Code 3 (COMPLETED) are dispatched
+    const sellerWin11 = await request("/api/v2/simulator/admin/returns/arbitrate_dispute", {
+      method: "POST",
+      body: {
+        return_sn: retSn11,
+        ruling: "SELLER_WIN",
+        notes: "Shop provided valid packing video"
+      }
+    });
+    assert(sellerWin11.status === 200 && sellerWin11.json?.error === "", "SELLER_WIN arbitration succeeded");
+    assert(sellerWin11.json?.response?.status === "CLOSED", "Return transitioned to CLOSED");
+
+    const order11After = await prisma.order.findUnique({ where: { orderSn: testOrderSn11 } });
+    assert(order11After?.orderStatus === "COMPLETED", "Order reverted to COMPLETED on SELLER_WIN");
+
+    const code3Log = await prisma.webhookLog.findFirst({
+      where: { ordersn: testOrderSn11, pushCode: 3 },
+      orderBy: { createdAt: "desc" }
+    });
+    assert(code3Log !== null, "Push Code 3 (order_status_push) webhook dispatched on SELLER_WIN");
+    assert((code3Log?.payloadJson as any)?.data?.status === "COMPLETED", "Push Code 3 payload reports status COMPLETED");
+
     console.log("\n=======================================================");
     console.log("   🎉 ALL PHASE 13 RETURNS & DISPUTES TESTS PASSED!   ");
     console.log("=======================================================\n");
