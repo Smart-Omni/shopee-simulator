@@ -37,10 +37,29 @@ webhookRouter.post("/api/v2/public/set_webhook_url", async (req: Request, res: R
 });
 
 // ============================================================================
+// 1B. GET CONFIGURED WEBHOOK URL: GET /api/v2/public/get_webhook_url
+// ============================================================================
+webhookRouter.get("/api/v2/public/get_webhook_url", async (req: Request, res: Response): Promise<void> => {
+  const partnerIdRaw = (req.query.partner_id as string) || "1001141";
+  const partnerId = BigInt(partnerIdRaw);
+  const partner = await prisma.partner.findUnique({ where: { partnerId } });
+
+  if (!partner) {
+    res.json(createShopeeErrorResponse("error_param", "Invalid partner_id"));
+    return;
+  }
+
+  res.json(createShopeeSuccessResponse({
+    partner_id: Number(partnerId),
+    webhook_url: partner.webhookUrl || ""
+  }));
+});
+
+// ============================================================================
 // 2. QUERY WEBHOOK LOGS: GET /api/v2/webhook/logs
 // ============================================================================
 webhookRouter.get("/api/v2/webhook/logs", async (req: Request, res: Response): Promise<void> => {
-  const { push_code, status, ordersn, shop_id } = req.query as Record<string, string | undefined>;
+  const { push_code, status, ordersn, shop_id, limit: limitStr, offset: offsetStr } = req.query as Record<string, string | undefined>;
 
   const whereClause: any = {};
   if (push_code) whereClause.pushCode = parseInt(push_code, 10);
@@ -48,14 +67,23 @@ webhookRouter.get("/api/v2/webhook/logs", async (req: Request, res: Response): P
   if (ordersn) whereClause.ordersn = ordersn;
   if (shop_id) whereClause.shopId = BigInt(shop_id);
 
-  const logs = await prisma.webhookLog.findMany({
-    where: whereClause,
-    orderBy: { createdAt: "desc" },
-    take: 50
-  });
+  const limit = Math.min(200, Math.max(1, parseInt(limitStr || "50", 10) || 50));
+  const offset = Math.max(0, parseInt(offsetStr || "0", 10) || 0);
+
+  const [total, logs] = await Promise.all([
+    prisma.webhookLog.count({ where: whereClause }),
+    prisma.webhookLog.findMany({
+      where: whereClause,
+      orderBy: { createdAt: "desc" },
+      skip: offset,
+      take: limit
+    })
+  ]);
 
   res.json(createShopeeSuccessResponse({
-    total: logs.length,
+    total,
+    limit,
+    offset,
     logs: logs.map(l => ({
       id: Number(l.id),
       partner_id: Number(l.partnerId),
@@ -66,8 +94,10 @@ webhookRouter.get("/api/v2/webhook/logs", async (req: Request, res: Response): P
       payload: l.payloadJson,
       auth_header: l.authHeader,
       response_status: l.responseStatus,
+      response_body: l.responseBody,
       status: l.status,
       attempt_count: l.attemptCount,
+      next_retry_at: l.nextRetryAt ? l.nextRetryAt.toISOString() : null,
       created_at: l.createdAt.toISOString()
     }))
   }));
@@ -76,10 +106,16 @@ webhookRouter.get("/api/v2/webhook/logs", async (req: Request, res: Response): P
 // ============================================================================
 // 3. RETRY FAILED WEBHOOKS: POST /api/v2/webhook/retry
 // ============================================================================
-webhookRouter.post("/api/v2/webhook/retry", async (_req: Request, res: Response): Promise<void> => {
-  const successCount = await WebhookService.retryPendingWebhooks();
+webhookRouter.post("/api/v2/webhook/retry", async (req: Request, res: Response): Promise<void> => {
+  const { limit, use_current_url } = req.body || {};
+  const result = await WebhookService.retryPendingWebhooks({
+    limit: limit !== undefined ? Number(limit) : 20,
+    useCurrentUrl: Boolean(use_current_url)
+  });
   res.json(createShopeeSuccessResponse({
-    retried_success_count: successCount
+    retried_count: result.retriedCount,
+    retried_success_count: result.successCount,
+    remaining_failed_count: result.remainingFailedCount
   }));
 });
 
