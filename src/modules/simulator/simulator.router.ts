@@ -4585,15 +4585,23 @@ simulatorRouter.post("/api/v2/simulator/returns/seller_dispute", upload.any(), a
       }
     });
 
-    for (const url of uniqueProofUrls) {
-      await prisma.returnProof.create({
-        data: {
-          returnSn: return_sn,
-          uploaderType: "SELLER",
-          imageUrl: url,
-          comment: dispute_text_reason || "Seller dispute proof"
-        }
+    if (uniqueProofUrls.length > 0) {
+      const existing = await prisma.returnProof.findMany({
+        where: { returnSn: return_sn, uploaderType: "SELLER", imageUrl: { in: uniqueProofUrls } },
+        select: { imageUrl: true }
       });
+      const existingSet = new Set(existing.map((e) => e.imageUrl));
+      for (const url of uniqueProofUrls) {
+        if (existingSet.has(url)) continue;
+        await prisma.returnProof.create({
+          data: {
+            returnSn: return_sn,
+            uploaderType: "SELLER",
+            imageUrl: url,
+            comment: dispute_text_reason || "Seller dispute proof"
+          }
+        });
+      }
     }
 
     await WebhookService.dispatchReturnUpdate({
@@ -4648,15 +4656,23 @@ simulatorRouter.post("/api/v2/simulator/returns/seller_upload_proof", upload.any
     }
 
     const uniqueUrls = Array.from(new Set(finalProofUrls.filter(Boolean)));
-    for (const u of uniqueUrls) {
-      await prisma.returnProof.create({
-        data: {
-          returnSn: return_sn,
-          uploaderType: "SELLER",
-          imageUrl: u,
-          comment: comment || "Seller uploaded additional proof"
-        }
+    if (uniqueUrls.length > 0) {
+      const existing = await prisma.returnProof.findMany({
+        where: { returnSn: return_sn, uploaderType: "SELLER", imageUrl: { in: uniqueUrls } },
+        select: { imageUrl: true }
       });
+      const existingSet = new Set(existing.map((e) => e.imageUrl));
+      for (const u of uniqueUrls) {
+        if (existingSet.has(u)) continue;
+        await prisma.returnProof.create({
+          data: {
+            returnSn: return_sn,
+            uploaderType: "SELLER",
+            imageUrl: u,
+            comment: comment || "Seller uploaded additional proof"
+          }
+        });
+      }
     }
 
     const updated = await prisma.return.update({

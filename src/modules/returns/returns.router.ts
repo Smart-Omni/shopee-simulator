@@ -16,6 +16,58 @@ import {
 
 export const returnsRouter = Router();
 
+/**
+ * Inserts seller proof records idempotently, skipping any imageUrl already stored
+ * for the same (returnSn, uploaderType = "SELLER"). Prevents duplicates when a client
+ * sends the same URL in both `dispute` and `upload_proof` or retries a request.
+ */
+async function createUniqueSellerProofs(
+  returnSn: string,
+  entries: Array<{ url: string; comment: string }>
+): Promise<{ lastProofId: number; uniqueCount: number }> {
+  const uniqueMap = new Map<string, string>();
+  for (const entry of entries) {
+    const trimmed = typeof entry.url === "string" ? entry.url.trim() : "";
+    if (trimmed && !uniqueMap.has(trimmed)) {
+      uniqueMap.set(trimmed, entry.comment || "");
+    }
+  }
+
+  const uniqueUrls = Array.from(uniqueMap.keys());
+  if (uniqueUrls.length === 0) {
+    return { lastProofId: 0, uniqueCount: 0 };
+  }
+
+  const existingProofs = await prisma.returnProof.findMany({
+    where: {
+      returnSn,
+      uploaderType: "SELLER",
+      imageUrl: { in: uniqueUrls }
+    }
+  });
+  const existingByUrl = new Map(existingProofs.map((p) => [p.imageUrl, p]));
+
+  let lastProofId = 0;
+  for (const url of uniqueUrls) {
+    const existing = existingByUrl.get(url);
+    if (existing) {
+      lastProofId = Number(existing.id);
+      continue;
+    }
+    const created = await prisma.returnProof.create({
+      data: {
+        returnSn,
+        uploaderType: "SELLER",
+        imageUrl: url,
+        comment: uniqueMap.get(url) || ""
+      }
+    });
+    lastProofId = Number(created.id);
+  }
+
+  return { lastProofId, uniqueCount: uniqueUrls.length };
+}
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
@@ -519,31 +571,19 @@ returnsRouter.post("/api/v2/returns/dispute", shopeeAuthGuard, async (req: Reque
     }
   });
 
-  // Store uploaded image proofs if provided (supports strings or Shopee nested { image_url: [] })
+  // Store uploaded image proofs idempotently (supports strings or Shopee nested { image_url: [] })
   if (Array.isArray(imageList) && imageList.length > 0) {
+    const proofEntries: Array<{ url: string; comment: string }> = [];
     for (const item of imageList) {
       if (typeof item === "string") {
-        await prisma.returnProof.create({
-          data: {
-            returnSn,
-            uploaderType: "SELLER",
-            imageUrl: item,
-            comment: disputeTextReason || ""
-          }
-        });
+        proofEntries.push({ url: item, comment: disputeTextReason || "" });
       } else if (item && Array.isArray(item.image_url)) {
         for (const url of item.image_url) {
-          await prisma.returnProof.create({
-            data: {
-              returnSn,
-              uploaderType: "SELLER",
-              imageUrl: url,
-              comment: item.requirement || ""
-            }
-          });
+          proofEntries.push({ url, comment: item.requirement || "" });
         }
       }
     }
+    await createUniqueSellerProofs(returnSn, proofEntries);
   }
 
   // Fire Webhook Push Code 29
@@ -784,18 +824,10 @@ returnsRouter.post("/api/v2/returns/upload_proof", shopeeAuthGuard, upload.any()
     return;
   }
 
-  let lastProofId = 0;
-  for (const url of imageUrlList) {
-    const createdProof = await prisma.returnProof.create({
-      data: {
-        returnSn,
-        uploaderType: "SELLER",
-        imageUrl: url,
-        comment
-      }
-    });
-    lastProofId = Number(createdProof.id);
-  }
+  const { lastProofId, uniqueCount } = await createUniqueSellerProofs(
+    returnSn,
+    imageUrlList.map((url) => ({ url, comment }))
+  );
 
   await prisma.return.update({
     where: { returnSn },
@@ -807,7 +839,7 @@ returnsRouter.post("/api/v2/returns/upload_proof", shopeeAuthGuard, upload.any()
   res.json(createShopeeSuccessResponse({
     return_sn: returnSn,
     proof_id: lastProofId,
-    proof_count: imageUrlList.length
+    proof_count: uniqueCount
   }));
 });
 
@@ -821,12 +853,21 @@ async function handleQueryProof(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const proofs = await prisma.returnProof.findMany({
+  const rawProofs = await prisma.returnProof.findMany({
     where: {
       returnSn,
       return: { shopId }
     },
     orderBy: { createdAt: "desc" }
+  });
+
+  // Deduplicate by (uploaderType, imageUrl) so legacy duplicate rows are never returned twice
+  const seenKeys = new Set<string>();
+  const proofs = rawProofs.filter((p) => {
+    const key = `${p.uploaderType}:${p.imageUrl}`;
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    return true;
   });
 
   const videoRegex = /\.(mp4|mov|webm|avi|mkv)(\?.*)?$/i;
